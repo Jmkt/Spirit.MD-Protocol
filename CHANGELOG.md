@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `spirits/coach.spirit.md`: a voice-first coach that rides along while you play a hard game or learn a hard system. Introduces assistance levels (`[ASSIST OFF|COACH|LORE|SCOUT|GUIDE]`), chosen like difficulty levels.
+- README: "A use case: the coach in your ear", the story behind the coach and why tutorials can be replaced by a persona.
+
 ## [3.0.0] - 2026-12-17
 
 The runtime for the v2.0 protocol. The .spirit.md format is unchanged; every v2.0 spirit works as is.

@@ -261,6 +261,52 @@ is what matters.
 
 ---
 
+## A use case: the coach in your ear
+
+This one started with a controller in my hands. I was playing Dark Souls and
+thought: what if a voice agent rode along with me? It could tell me the lore
+of the place I'm standing in while I fight, answer which area to go to next,
+read an item out loud, and help me make the quick calls the game throws at you.
+
+Then I noticed something bigger. In most products, the most tedious part is the
+tutorial. Tutorials exist because whoever made the thing ships it to the other
+side of the world and can't be there to explain it. It's the IKEA manual. So
+what if the explanation came with the product, live, in a voice, at the exact
+moment you need it?
+
+This is not about making the game easy. Souls fans would hate that, and so
+would I. Games already let you choose a **difficulty level**: how hard the
+world is. A coach adds an **assistance level**: how much help you accept,
+down to pure coaching. "Next time he winds up like that, roll into the swing,
+not away." That's what a great human coach does: one cause, one fix, then gets
+out of the way.
+
+The reference spirit is [`spirits/coach.spirit.md`](spirits/coach.spirit.md):
+
+| Toggle | What the coach does |
+|---|---|
+| `[ASSIST OFF]` | Silent. Answers only direct questions. |
+| `[ASSIST COACH]` | Default. After a mistake or a death: one cause, one fix. No spoilers. |
+| `[ASSIST LORE]` | Also narrates story, places and item text, only at safe moments. |
+| `[ASSIST SCOUT]` | Also answers route, area order and enemy weaknesses when asked. |
+| `[ASSIST GUIDE]` | Also explains each new system the first time it appears. The tutorial, replaced. |
+
+```markdown
+User: @coach [ASSIST COACH]
+User: why did I die?
+Coach: You rolled back. His swing reaches back. Roll through it, toward his left.
+```
+
+**Why it's a spirit and not a feature:** the coach's voice, limits and levels
+live in one plain file. Any model or voice agent can load it, and it behaves
+the same way every session. Swap the canon in §4 and the same coach works for
+any hard system: software onboarding, a new camera, a car, a tax form.
+
+The bet behind it: the last layer you talk to won't be the computer. It will be
+a persona you chose, at the level of help you chose.
+
+---
+
 ## Spirit.MD vs. alternatives
 
 The problem with existing approaches:
@@ -324,6 +370,7 @@ spirit-protocol/
 │   ├── arcangel.spirit.md
 │   ├── architect.spirit.md
 │   ├── atenea.spirit.md   # v2.0
+│   ├── coach.spirit.md    # assistance levels, voice-first
 │   ├── executor.spirit.md
 │   ├── mentor.spirit.md
 │   ├── sherlock.spirit.md # v2.0
