@@ -1,141 +1,179 @@
 #!/usr/bin/env node
+'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const { Command } = require('commander');
-const yaml = require('js-yaml');
+const spirit = require('../src/spirit');
+const { validateSpirit, validatePath, printResults } = require('../src/validate');
+const pkg = require('../package.json');
 
-const SPIRITS_DIR = path.join(__dirname, '..', 'spirits');
+const MAX_DOWNLOAD_BYTES = 64 * 1024;
 
-function loadSpirit(name) {
-  const filePath = path.join(SPIRITS_DIR, `${name}.spirit.md`);
-  if (!fs.existsSync(filePath)) {
-    console.error(`Error: spirit "${name}" not found at ${filePath}`);
-    process.exit(1);
-  }
-  return fs.readFileSync(filePath, 'utf8');
+function fail(message) {
+  console.error(`Error: ${message}`);
+  process.exit(1);
 }
 
-function listSpirits() {
-  if (!fs.existsSync(SPIRITS_DIR)) {
-    console.error(`Error: spirits directory not found at ${SPIRITS_DIR}`);
-    process.exit(1);
+function mustResolve(name) {
+  const entry = spirit.resolve(name);
+  if (!entry) {
+    const dirs = spirit.searchDirs().map((d) => d.dir).join(', ');
+    fail(`spirit "${name}" not found. Looked in: ${dirs}`);
   }
-
-  const files = fs.readdirSync(SPIRITS_DIR)
-    .filter(f => f.endsWith('.spirit.md'))
-    .sort();
-
-  for (const file of files) {
-    const content = fs.readFileSync(path.join(SPIRITS_DIR, file), 'utf8');
-    const nameMatch = content.match(/^name:\s*(.+)$/m);
-    const tagMatch = content.match(/^tag:\s*(.+)$/m);
-    const name = nameMatch ? nameMatch[1].trim() : file.replace('.spirit.md', '');
-    const tag = tagMatch ? tagMatch[1].trim() : '-';
-    console.log(`${name.padEnd(20)} [${tag}]`);
-  }
+  return entry;
 }
 
-function invokeSpirit(name) {
-  const content = loadSpirit(name);
-  console.log(content);
+function today() {
+  return new Date().toISOString().split('T')[0];
 }
 
-function appendLog(name, message) {
-  const content = loadSpirit(name);
-  const today = new Date().toISOString().split('T')[0];
-
-  const logMatch = content.match(/^## LOG\s*$/m);
-  if (!logMatch) {
-    console.error('Error: spirit has no ## LOG section');
-    process.exit(1);
-  }
-
-  const logIndex = logMatch.index + logMatch[0].length;
-  const before = content.slice(0, logIndex);
-  const after = content.slice(logIndex);
-
-  const entry = `\n- ${today}: ${message}`;
-  const updated = before + entry + after;
-
-  const filePath = path.join(SPIRITS_DIR, `${name}.spirit.md`);
-  fs.writeFileSync(filePath, updated, 'utf8');
-  console.log(`Appended to ${name}.spirit.md LOG`);
+function appendLine(name, headingRe, line, what) {
+  const entry = mustResolve(name);
+  const content = fs.readFileSync(entry.file, 'utf8');
+  const updated = spirit.appendToSection(content, headingRe, line);
+  if (updated === null) fail(`${path.basename(entry.file)} has no ${what} section`);
+  fs.writeFileSync(entry.file, updated, 'utf8');
+  console.log(`Appended to ${entry.file} (${what})`);
 }
 
-function appendGap(name, message) {
-  const content = loadSpirit(name);
-  const today = new Date().toISOString().split('T')[0];
-
-  const gapMatch = content.match(/^## §6 · GAPS_LOG\s*$/m);
-  if (!gapMatch) {
-    console.error('Error: spirit has no ## §6 · GAPS_LOG section');
-    process.exit(1);
+async function readSource(source) {
+  if (/^https?:\/\//i.test(source) || source.startsWith('gh:')) {
+    let url = source;
+    // gh:user/repo/name  →  spirits/name.spirit.md on the default branch
+    const gh = source.match(/^gh:([\w.-]+)\/([\w.-]+)\/([\w.-]+)$/);
+    if (gh) url = `https://raw.githubusercontent.com/${gh[1]}/${gh[2]}/HEAD/spirits/${gh[3]}.spirit.md`;
+    else if (source.startsWith('gh:')) fail('use gh:<user>/<repo>/<spirit-name>');
+    if (!/^https:\/\//i.test(url)) fail('only https:// downloads are allowed');
+    const res = await fetch(url, { redirect: 'follow' });
+    if (!res.ok) fail(`download failed (${res.status}) for ${url}`);
+    const text = await res.text();
+    if (Buffer.byteLength(text) > MAX_DOWNLOAD_BYTES) fail(`file is larger than ${MAX_DOWNLOAD_BYTES / 1024} KB; a spirit should be small`);
+    return { text, origin: url };
   }
-
-  const gapIndex = gapMatch.index + gapMatch[0].length;
-  const before = content.slice(0, gapIndex);
-  const after = content.slice(gapIndex);
-
-  const entry = `\n- [${today}] ${message}`;
-  const updated = before + entry + after;
-
-  const filePath = path.join(SPIRITS_DIR, `${name}.spirit.md`);
-  fs.writeFileSync(filePath, updated, 'utf8');
-  console.log(`Appended to ${name}.spirit.md §6 GAPS_LOG`);
+  if (!fs.existsSync(source)) fail(`file not found: ${source}`);
+  return { text: fs.readFileSync(source, 'utf8'), origin: path.resolve(source) };
 }
 
 const program = new Command();
 
 program
   .name('spirit')
-  .description('CLI for Spirit.MD portable AI personas')
-  .version('0.1.0');
+  .description('Spirit.MD: portable AI personas in plain Markdown')
+  .version(pkg.version);
 
 program
   .command('list')
-  .description('List all available spirits')
+  .description('List spirits from SPIRIT_PATH, ./spirits, ~/.spirits and the bundled examples')
   .action(() => {
-    listSpirits();
+    const all = spirit.listAll();
+    if (all.length === 0) {
+      console.log('No spirits found.');
+      return;
+    }
+    for (const e of all) {
+      const fm = e.spirit.frontmatter || {};
+      const alias = Array.isArray(fm.alias) ? fm.alias.join(' ') : '';
+      let l0 = '?';
+      try {
+        l0 = spirit.estimateTokens(spirit.compile(e.spirit, { depth: 'L0', log: 0 }));
+      } catch {
+        // leave as "?"
+      }
+      const full = spirit.estimateTokens(fs.readFileSync(e.file, 'utf8'));
+      console.log(`${e.name.padEnd(14)} [${String(fm.tag || '-').padEnd(13)}] ${alias.padEnd(24)} L0 ~${l0} · full ~${full} tokens · ${e.source}`);
+    }
   });
 
 program
   .command('invoke <name>')
-  .description('Print a spirit for copy-paste into an LLM')
-  .action((name) => {
-    invokeSpirit(name);
+  .description('Print a spirit for copy-paste. With --depth, send only the sections for that level')
+  .option('-d, --depth <level>', 'L0, L1, L2, L3, L4, FAST or FULL')
+  .option('--log <n>', 'how many recent LOG entries to include when compiling', '5')
+  .action((name, opts) => {
+    const entry = mustResolve(name);
+    if (!opts.depth) {
+      process.stdout.write(fs.readFileSync(entry.file, 'utf8'));
+      return;
+    }
+    let text;
+    try {
+      text = spirit.compile(entry.spirit, { depth: opts.depth, log: opts.log });
+    } catch (err) {
+      fail(err.message);
+    }
+    process.stdout.write(text);
+    const full = spirit.estimateTokens(fs.readFileSync(entry.file, 'utf8'));
+    console.error(`\n[${entry.name} · ${spirit.normalizeDepth(opts.depth)} · ~${spirit.estimateTokens(text)} tokens, full file ~${full}]`);
+  });
+
+program
+  .command('chain <base> <overlay>')
+  .description('[CHAIN X]: base spirit §1-§3 plus overlay spirit §1-§3, as one prompt')
+  .action((base, overlay) => {
+    const a = mustResolve(base);
+    const b = mustResolve(overlay);
+    process.stdout.write(spirit.chain(a.spirit, b.spirit));
+  });
+
+program
+  .command('add <source>')
+  .description('Install a spirit into ~/.spirits from a file, an https URL or gh:<user>/<repo>/<name>. Validates first')
+  .option('-f, --force', 'overwrite an existing spirit and accept security warnings')
+  .action(async (source, opts) => {
+    const { text, origin } = await readSource(source);
+    const result = validateSpirit(text, origin);
+    if (!result.valid) {
+      printResults([result], console.error);
+      fail('not installed: the spirit is not valid');
+    }
+    if (result.security.length && !opts.force) {
+      for (const s of result.security) console.error(`  ${s}`);
+      fail('not installed: read the lines above. Use --force only if you trust the author');
+    }
+    const name = String(result.name || '').toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) fail(`unsafe spirit name "${result.name}"`);
+    const dir = spirit.globalDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, `${name}.spirit.md`);
+    if (fs.existsSync(dest) && !opts.force) fail(`${dest} already exists (use --force to replace it)`);
+    fs.writeFileSync(dest, text, 'utf8');
+    for (const w of result.warnings) console.error(`  warning: ${w}`);
+    console.log(`Installed ${name} → ${dest}`);
+    console.log(`From: ${origin}`);
   });
 
 program
   .command('log <name> <message>')
-  .description('Append a session note to a spirit LOG')
+  .description('Append a dated session note to the end of a spirit LOG')
   .action((name, message) => {
-    appendLog(name, message);
+    appendLine(name, /^## LOG\s*$/, `- ${today()}: ${message}`, '## LOG');
   });
 
 program
   .command('gaps <name> <message>')
-  .description('Append a knowledge gap to a spirit §6 GAPS_LOG')
+  .description('Append a knowledge gap to the end of a spirit §6 GAPS_LOG')
   .action((name, message) => {
-    appendGap(name, message);
+    appendLine(name, /^## §6\b/, `- [${today()}] ${message}`, '## §6 · GAPS_LOG');
   });
 
 program
   .command('validate [path]')
-  .description('Validate a .spirit.md file or directory')
-  .action((filePath) => {
-    const target = filePath || SPIRITS_DIR;
-    const { execSync } = require('child_process');
+  .description('Validate a .spirit.md file, a directory, or a pattern like "spirits/a*.spirit.md"')
+  .action((target) => {
     try {
-      const output = execSync(`node ${path.join(__dirname, '..', 'src', 'validate.js')} ${target}`, {
-        encoding: 'utf8',
-        stdio: 'pipe'
-      });
-      console.log(output);
+      const ok = printResults(validatePath(target || path.join(__dirname, '..', 'spirits')));
+      if (!ok) process.exitCode = 1;
     } catch (err) {
-      console.error(err.stdout || err.message);
-      process.exit(1);
+      fail(err.message);
     }
   });
 
-program.parse(process.argv);
+program
+  .command('mcp')
+  .description('Serve your spirits to MCP clients (Claude Desktop, Claude Code, Cursor) over stdio')
+  .action(() => {
+    require('../src/mcp').serve();
+  });
+
+program.parseAsync(process.argv).catch((err) => fail(err.message));

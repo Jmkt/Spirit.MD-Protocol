@@ -5,30 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - 2026-07-16
+## [3.0.0] - 2026-12-17
+
+The runtime for the v2.0 protocol. The .spirit.md format is unchanged; every v2.0 spirit works as is.
 
 ### Added
-- Formal JSON Schema draft for `.spirit.md` format in `SCHEMA.md`
-- Node.js validator (`src/validate.js`) with checks for:
-  - Required frontmatter fields (`name`, `tag`, `invoke`, `version`)
-  - Semver format validation
-  - Presence of `## Boundaries` and `## LOG` sections
-  - Base64 blobs and zero-width character detection
-- CLI `bin/spirit` with commands:
-  - `spirit list` — list available spirits
-  - `spirit invoke <name>` — print spirit for copy-paste
-  - `spirit log <name> <message>` — append to spirit LOG
-  - `spirit validate [path]` — run schema validation
-- GitHub Actions CI (`validate.yml`) running on push/PR to `spirits/`
-- `package.json` for npm distribution (`spirit-md`)
-- `CHANGELOG.md`
+- Depth compiler: `spirit invoke <name> --depth L0..L4|FAST|FULL` sends only the sections for that level, plus the most recent LOG entries (`--log N`). L0 is about 140-185 tokens against 680-830 for the full file.
+- `spirit chain <base> <overlay>`: [CHAIN X] as one prompt (§1-§3 of each).
+- Spirit lookup by name or @alias across `SPIRIT_PATH`, `./spirits`, `~/.spirits` and the bundled examples. `spirit list` shows aliases, source and size per level.
+- `spirit add <file|https URL|gh:user/repo/name>`: validates, runs the security checks, and installs into `~/.spirits`. Never overwrites without `--force`.
+- `spirit mcp`: MCP server over stdio with no SDK. Every spirit is a prompt (arguments: depth, task, chain) and a read-only `spirit://` resource.
+- Security checks in the validator: instructions to ignore rules, reveal the system prompt, bypass safety, run shell commands, or self-reported trust claims.
+- Test suite (`npm test`, node:test) and CI on Linux and Windows, Node 18 and 22.
 
-### Changed
-- `SCHEMA.md` expanded with formal schema section and stricter security rules
-- `.gitignore` updated for Node.js artifacts
+### Fixed
+- Requiring the package ran the validator and could exit the host process.
+- A `---` inside a frontmatter value broke parsing; files saved with a BOM were rejected.
+- `spirit validate` failed on paths with spaces and built a shell command from the path.
+- A missing path crashed with a stack trace instead of an error message.
+- Patterns such as `spirits/a*.spirit.md` matched any file containing the letter.
+- Long URLs were reported as base64 blobs.
+- Error results showed the file as `undefined`.
+- `spirit log` and `spirit gaps` now append at the end of the section (chronological order) and write to the file that was resolved, including `~/.spirits`.
+- CI now also runs when `src/`, `bin/` or `tests/` change.
 
 ### Security
-- Explicit prohibition of base64, zero-width chars, and shell instructions in spirits
+- js-yaml updated to 4.3.3 (GHSA-5p4m-2wfm-xmqj, GHSA-2883-xcg3-v3hh: CPU exhaustion on crafted YAML). Frontmatter is parsed with the core YAML schema, so downloaded spirits cannot use merge keys or custom tags.
+- The MCP server and `spirit add` never run anything a spirit says; they only read and render text.
+
+### Changed
+- Package version follows the protocol line (3.0.0). The CLI reads its version from package.json.
+- `main` is now `src/index.js`, a library entry with no side effects.
 
 ## [2.0.0] - 2026-09-04
 
@@ -55,3 +62,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - GAPS_LOG explicitly declared as spirit-internal; never expose without user consent
 - Self-actions cannot execute code or access external systems
+
+## [0.1.0] - 2026-07-16
+
+### Added
+- Formal JSON Schema draft for `.spirit.md` format in `SCHEMA.md`
+- Node.js validator (`src/validate.js`) with checks for:
+  - Required frontmatter fields (`name`, `tag`, `invoke`, `version`)
+  - Semver format validation
+  - Presence of `## Boundaries` and `## LOG` sections
+  - Base64 blobs and zero-width character detection
+- CLI `bin/spirit` with commands:
+  - `spirit list` — list available spirits
+  - `spirit invoke <name>` — print spirit for copy-paste
+  - `spirit log <name> <message>` — append to spirit LOG
+  - `spirit validate [path]` — run schema validation
+- GitHub Actions CI (`validate.yml`) running on push/PR to `spirits/`
+- `package.json` for npm distribution (`spirit-md`)
+- `CHANGELOG.md`
+
+### Changed
+- `SCHEMA.md` expanded with formal schema section and stricter security rules
+- `.gitignore` updated for Node.js artifacts
+
+### Security
+- Explicit prohibition of base64, zero-width chars, and shell instructions in spirits

@@ -1,13 +1,20 @@
 {
   "name": "spirit-md",
-  "version": "0.1.0",
-  "description": "CLI and validator for Spirit.MD portable AI personas",
-  "main": "src/validate.js",
+  "version": "3.0.0",
+  "description": "Portable AI personas in plain Markdown: depth compiler, chains, installer and MCP server for .spirit.md files",
+  "main": "src/index.js",
   "bin": {
     "spirit": "./bin/spirit"
   },
+  "files": [
+    "bin/",
+    "src/",
+    "spirits/",
+    "SCHEMA.md",
+    "ARCHETYPES.md"
+  ],
   "scripts": {
-    "test": "node src/validate.js spirits",
+    "test": "node src/validate.js spirits && node --test tests/spirit.test.js",
     "validate": "node src/validate.js"
   },
   "keywords": [
@@ -16,15 +23,15 @@
     "prompt",
     "spirit",
     "markdown",
-    "llm"
+    "llm",
+    "mcp"
   ],
   "author": "Jmkt",
   "license": "MIT",
   "dependencies": {
     "commander": "^11.1.0",
-    "js-yaml": "^4.1.0"
+    "js-yaml": "^4.3.3"
   },
-  "devDependencies": {},
   "engines": {
     "node": ">=18.0.0"
   }

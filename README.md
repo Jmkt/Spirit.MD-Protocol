@@ -42,6 +42,60 @@ doesn't know*, requests sources, verifies against canon, and evolves.
 
 ---
 
+## Spirit.MD v3 — The runtime
+
+v2.0 described depth levels, `@`-mentions and chains. v3 ships the small
+runtime that makes them real. The file format does not change: every v2.0
+spirit works as is, and pasting the file by hand still works.
+
+| v2.0 promise | v3 command |
+|---|---|
+| "Load only the depth you need" | `spirit invoke atenea --depth L1` sends §1-§2 only |
+| `@atenea` resolves to a file | `spirit invoke @estratega` finds it by alias |
+| `[CHAIN sherlock]` | `spirit chain atenea sherlock` builds one prompt from both §1-§3 |
+| Global spirits in `~/.spirits/` | `spirit list` reads `SPIRIT_PATH`, `./spirits`, `~/.spirits` and the bundled examples |
+| Collect spirits | `spirit add gh:<user>/<repo>/<name>` validates, then installs into `~/.spirits` |
+| Invoke from any AI app | `spirit mcp` serves every spirit as an MCP prompt |
+
+**Depth is now real, not a request.** Pasting the whole file puts every
+section in the context window, whatever level you ask for. The compiler
+sends only the sections for that level. Measured on the bundled spirits
+(about 4 characters per token, see `spirit list`):
+
+| What the model receives | Tokens |
+|---|---|
+| Full file (v2 paste) | ~680-830 |
+| `--depth L0` | ~140-185 |
+| `--depth L1` | ~310-410 |
+
+**Use your spirits inside Claude Desktop, Claude Code or Cursor (MCP).**
+The server needs no SDK and no account; it only reads your spirit files.
+
+```bash
+# Claude Code
+claude mcp add spirits -- node /path/to/Spirit.MD-Protocol/bin/spirit mcp
+```
+
+```json
+// Claude Desktop: claude_desktop_config.json
+{
+  "mcpServers": {
+    "spirits": { "command": "node", "args": ["/path/to/Spirit.MD-Protocol/bin/spirit", "mcp"] }
+  }
+}
+```
+
+Each spirit appears as a prompt with three optional arguments: `depth`,
+`task` and `chain`.
+
+**Installing from strangers is guarded.** `spirit add` refuses a file that
+fails validation, is larger than 64 KB, or contains phrases a conforming
+spirit must never contain (instructions to ignore rules, reveal the system
+prompt, or run shell commands). It never overwrites a spirit without
+`--force`.
+
+---
+
 ## How it works
 
 A `.spirit.md` is plain Markdown. Seven declarative sections plus a LOG:
@@ -277,9 +331,15 @@ spirit-protocol/
 │   └── translator.spirit.md
 ├── tests/
 │   ├── fixtures/          # code used in the comparison test
-│   └── results/           # raw, unedited test transcripts
+│   ├── results/           # raw, unedited test transcripts
+│   └── spirit.test.js     # tests for the toolkit (npm test)
+├── bin/
+│   └── spirit             # CLI: list, invoke, chain, add, log, gaps, validate, mcp
 ├── src/
-│   └── validate.js        # Node.js validator for .spirit.md files
+│   ├── spirit.js          # parser, depth compiler, chain, spirit lookup
+│   ├── validate.js        # validator and security checks for .spirit.md files
+│   ├── mcp.js             # MCP server over stdio, no SDK
+│   └── index.js           # library entry (no side effects)
 ├── assets/                # repo visuals (banner, diagrams)
 └── LICENSE                # MIT
 ```
@@ -302,6 +362,20 @@ spirit-protocol/
 That's it. No API keys, no CLI, no central registry. The file format works
 today with every major LLM.
 
+### Optional: the CLI (Node 18+)
+
+```bash
+git clone https://github.com/Jmkt/Spirit.MD-Protocol && cd Spirit.MD-Protocol
+npm install
+node bin/spirit list                          # every spirit, with its size per level
+node bin/spirit invoke atenea --depth L1      # only §1-§2, ready to paste
+node bin/spirit chain atenea sherlock         # [CHAIN sherlock] as one prompt
+node bin/spirit log atenea "planned Q1 launch, chose channel B"
+node bin/spirit add gh:<user>/<repo>/<name>   # validate, then install into ~/.spirits
+```
+
+`npm link` makes the `spirit` command available everywhere.
+
 ### Global spirits (per-user layer)
 
 Want a spirit that travels with you across all your projects, not just one?
@@ -315,8 +389,8 @@ Store it in `~/.spirits/` (or `%USERPROFILE%\.spirits\` on Windows):
 ```
 
 Load it the same way: copy-paste into any chat or system prompt. The spirit
-doesn't know or care where it lives — it's just a Markdown file. This is
-pure convention, no tooling required.
+doesn't know or care where it lives — it's just a Markdown file. No tooling
+is required; if you use the CLI or the MCP server, they read this folder too.
 
 **Tip:** If you build a spirit from a historical or mythological figure,
 read [ARCHETYPES.md](ARCHETYPES.md) for the extraction method.

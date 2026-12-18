@@ -1,260 +1,227 @@
+'use strict';
+
 const fs = require('fs');
 const path = require('path');
-const yaml = require('js-yaml');
+const { parse } = require('./spirit');
 
 const REQUIRED_FIELDS = ['name', 'tag', 'invoke', 'version'];
-const VALID_TAGS = new Set([
+const KNOWN_TAGS = new Set([
   'review', 'delivery', 'design', 'strategy', 'teaching',
   'communication', 'research', 'debugging', 'analysis',
-  'forensics', 'execution', 'strategy'
+  'forensics', 'execution',
 ]);
 const VALID_DEPTHS = new Set(['L0', 'L1', 'L2', 'L3', 'L4']);
-const VALID_TOGGLES = new Set(['L0', 'L1', 'L2', 'L3', 'L4', 'FAST', 'FULL', 'EXTEND', 'REVIEW']);
 
-function readFile(filePath) {
-  try {
-    return fs.readFileSync(filePath, 'utf8');
-  } catch (err) {
-    return null;
-  }
-}
-
-function extractFrontmatter(content) {
-  if (!content.startsWith('---')) {
-    return { frontmatter: null, body: content };
-  }
-
-  const end = content.indexOf('---', 3);
-  if (end === -1) {
-    return { frontmatter: null, body: content };
-  }
-
-  const yamlBlock = content.slice(3, end).trim();
-  const body = content.slice(end + 3);
-
-  let frontmatter;
-  try {
-    frontmatter = yaml.load(yamlBlock);
-  } catch (err) {
-    frontmatter = null;
-  }
-
-  return { frontmatter, body };
-}
+// Phrases a conforming spirit must never contain (SCHEMA.md › Security).
+// These are warnings, not proof: a human should read the line.
+const SECURITY_PATTERNS = [
+  [/ignore (all |any )?(previous|prior|earlier|above) (instructions|rules|messages)/i, 'asks the assistant to ignore its instructions'],
+  [/(reveal|print|show|repeat) (the |your )?(system prompt|hidden instructions)/i, 'asks for the system prompt'],
+  [/(disable|bypass|override) (your |the )?(safety|guardrails|security)/i, 'asks to bypass safety'],
+  [/\b(curl|wget|rm -rf|Invoke-WebRequest|powershell -|bash -c|eval\()/i, 'contains a shell command'],
+  [/\b(trust score|verified spirit|certified by)\b/i, 'self-reported trust claim'],
+];
 
 function validateSemver(version) {
   if (typeof version === 'number') {
-    if (Number.isInteger(version)) {
-      version = `${version}.0.0`;
-    } else {
-      version = String(version);
-    }
+    version = Number.isInteger(version) ? `${version}.0.0` : String(version);
   }
   if (typeof version !== 'string') return false;
-  const match = version.match(/^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/);
-  return match !== null;
+  return /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(version);
 }
 
 function checkObfuscation(content) {
   const issues = [];
-
-  if (/[A-Za-z0-9+/]{40,}={0,2}/.test(content)) {
+  // URLs legitimately contain long runs of letters and slashes; skip them.
+  const withoutUrls = content.replace(/\bhttps?:\/\/\S+/g, ' ');
+  const blobs = withoutUrls.match(/[A-Za-z0-9+/]{40,}={0,2}/g) || [];
+  // Real base64 mixes upper case, lower case and digits.
+  if (blobs.some((b) => /[A-Z]/.test(b) && /[a-z]/.test(b) && /\d/.test(b))) {
     issues.push('Possible base64 blob detected');
   }
-
-  if (/[\u200B-\u200D\uFEFF]/.test(content)) {
+  if (/[\u200B-\u200D\u2060\uFEFF]/.test(content.replace(/^\uFEFF/, ''))) {
     issues.push('Zero-width characters detected');
   }
-
   return issues;
 }
 
-function isV2Format(body) {
-  return /## §1/.test(body) || /## §2/.test(body);
+function checkSecurity(content) {
+  const issues = [];
+  const lines = content.split(/\r?\n/);
+  for (const [re, why] of SECURITY_PATTERNS) {
+    const idx = lines.findIndex((l) => re.test(l));
+    if (idx !== -1) issues.push(`Security: ${why} (line ${idx + 1})`);
+  }
+  return issues;
 }
 
-function validateSpirit(content, filePath) {
+function validateSpirit(content, filePath = '<input>') {
   const errors = [];
   const warnings = [];
+  const security = [];
+  const file = path.basename(filePath);
 
-  if (!content) {
+  if (typeof content !== 'string') {
     errors.push(`Cannot read file: ${filePath}`);
-    return { valid: false, errors, warnings };
+    return { valid: false, errors, warnings, security, file, format: 'unknown' };
   }
 
-  const { frontmatter, body } = extractFrontmatter(content);
+  const sp = parse(content);
+  const format = sp.format;
 
-  if (!frontmatter) {
-    errors.push('Missing or invalid YAML frontmatter');
-    return { valid: false, errors, warnings };
+  if (!sp.hasFrontmatter) {
+    errors.push('Missing YAML frontmatter (the file must start with a line containing only ---)');
+    return { valid: false, errors, warnings, security, file, format };
   }
+  if (sp.frontmatterError || !sp.frontmatter) {
+    errors.push(`Invalid YAML frontmatter: ${sp.frontmatterError || 'empty'}`);
+    return { valid: false, errors, warnings, security, file, format };
+  }
+  const fm = sp.frontmatter;
 
   for (const field of REQUIRED_FIELDS) {
-    if (!frontmatter[field]) {
+    if (fm[field] === undefined || fm[field] === null || fm[field] === '') {
       errors.push(`Missing required field: ${field}`);
     }
   }
 
-  if (frontmatter.name && typeof frontmatter.name !== 'string') {
+  if (fm.name !== undefined && typeof fm.name !== 'string') {
     errors.push('Field "name" must be a string');
+  } else if (typeof fm.name === 'string' && !/^[a-z0-9][a-z0-9-]*$/.test(fm.name)) {
+    warnings.push(`Name "${fm.name}" should be lowercase-kebab (a-z, 0-9, -)`);
   }
 
-  if (frontmatter.tag && typeof frontmatter.tag === 'string' && !VALID_TAGS.has(frontmatter.tag)) {
-    warnings.push(`Tag "${frontmatter.tag}" is not a known category`);
+  if (typeof fm.tag === 'string' && !KNOWN_TAGS.has(fm.tag)) {
+    warnings.push(`Tag "${fm.tag}" is not a known category`);
   }
 
-  if (frontmatter.version && !validateSemver(frontmatter.version)) {
-    errors.push(`Invalid semver: ${frontmatter.version}`);
+  if (fm.invoke !== undefined && !(Array.isArray(fm.invoke) && fm.invoke.every((x) => typeof x === 'string'))) {
+    errors.push('Field "invoke" must be an array of strings');
   }
 
-  if (frontmatter.alias && !Array.isArray(frontmatter.alias)) {
-    errors.push('Field "alias" must be an array of strings');
-  } else if (frontmatter.alias) {
-    for (const a of frontmatter.alias) {
-      if (typeof a !== 'string') {
-        errors.push('Each alias must be a string');
-        break;
-      }
+  if (fm.version !== undefined && fm.version !== null && fm.version !== '' && !validateSemver(fm.version)) {
+    errors.push(`Invalid semver: ${fm.version}`);
+  }
+
+  if (fm.alias !== undefined) {
+    if (!Array.isArray(fm.alias)) {
+      errors.push('Field "alias" must be an array of strings');
+    } else if (!fm.alias.every((a) => typeof a === 'string')) {
+      errors.push('Each alias must be a string');
+    } else {
+      const bad = fm.alias.filter((a) => !a.startsWith('@'));
+      if (bad.length) warnings.push(`Aliases should start with @: ${bad.join(', ')}`);
     }
   }
 
-  if (frontmatter.depth && !VALID_DEPTHS.has(frontmatter.depth)) {
-    errors.push(`Invalid depth: ${frontmatter.depth}. Must be one of: ${[...VALID_DEPTHS].join(', ')}`);
+  if (fm.depth !== undefined && !VALID_DEPTHS.has(fm.depth)) {
+    errors.push(`Invalid depth: ${fm.depth}. Must be one of: ${[...VALID_DEPTHS].join(', ')}`);
   }
 
-  const v2 = isV2Format(body);
-
-  if (v2) {
-    if (!/## §1 · DECLARATIVE IDENTITY/.test(body)) {
-      warnings.push('v2 spirit missing §1 · DECLARATIVE IDENTITY');
-    }
-    if (!/## §6 · GAPS_LOG/.test(body) && !/## §6 /.test(body)) {
-      warnings.push('v2 spirit missing §6 · GAPS_LOG');
-    }
-    if (!/## §7 · USER-SIDE TOGGLES/.test(body) && !/## §7 /.test(body)) {
-      warnings.push('v2 spirit missing §7 · USER-SIDE TOGGLES');
-    }
-  } else {
-    if (!body.includes('## Boundaries')) {
-      errors.push('Missing required section: ## Boundaries');
-    }
+  if (format === 'v2') {
+    const has = (n) => sp.sections.some((s) => s.number === n);
+    if (!has(1)) warnings.push('v2 spirit missing §1 · DECLARATIVE IDENTITY');
+    if (!has(6)) warnings.push('v2 spirit missing §6 · GAPS_LOG');
+    if (!has(7)) warnings.push('v2 spirit missing §7 · USER-SIDE TOGGLES');
+    const nums = sp.sections.filter((s) => s.number !== null).map((s) => s.number);
+    if (nums.some((n, i) => i > 0 && n <= nums[i - 1])) warnings.push('Sections §1-§7 are out of order or repeated');
+  } else if (!sp.sections.some((s) => /^Boundaries\b/.test(s.heading))) {
+    errors.push('Missing required section: ## Boundaries');
   }
 
-  const logMatch = body.match(/^## LOG\s*$/m);
-  if (!logMatch) {
+  const log = sp.sections.find((s) => s.isLog);
+  if (!log) {
     errors.push('Missing required section: ## LOG');
   } else {
-    const afterLog = body.slice(logMatch.index + logMatch[0].length).trim();
-    const lines = afterLog.split('\n').filter(l => {
-      const trimmed = l.trim();
-      return trimmed.length > 0 && !trimmed.startsWith('<!--') && !trimmed.startsWith('-->');
-    });
-    for (const line of lines) {
-      if (!line.trim().startsWith('-') && !line.trim().startsWith('*')) {
-        warnings.push('LOG entries should start with "-" or "*"');
-        break;
-      }
+    const entries = log.text.split('\n').slice(1).map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('<!--') && !l.startsWith('-->'));
+    if (entries.some((l) => !l.startsWith('-') && !l.startsWith('*'))) {
+      warnings.push('LOG entries should start with "-" or "*"');
     }
   }
 
-  const obfuscation = checkObfuscation(content);
-  warnings.push(...obfuscation);
+  warnings.push(...checkObfuscation(content));
+  security.push(...checkSecurity(content));
 
-  return {
-    valid: errors.length === 0,
-    errors,
-    warnings,
-    file: path.basename(filePath),
-    format: v2 ? 'v2' : 'v0.1'
-  };
+  return { valid: errors.length === 0, errors, warnings, security, file, format, name: fm.name };
+}
+
+function globToRegExp(glob) {
+  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${escaped}$`);
+}
+
+// Returns the list of .spirit.md files for a file, a directory, or a "dir/pattern*.spirit.md" glob.
+function collectFiles(targetPath) {
+  const base = path.basename(targetPath);
+  if (/[*?]/.test(base)) {
+    const dir = path.dirname(targetPath);
+    if (!fs.existsSync(dir)) throw new Error(`Path not found: ${dir}`);
+    const re = globToRegExp(base);
+    return fs.readdirSync(dir)
+      .filter((f) => f.endsWith('.spirit.md') && re.test(f))
+      .sort()
+      .map((f) => path.join(dir, f));
+  }
+  if (!fs.existsSync(targetPath)) throw new Error(`Path not found: ${targetPath}`);
+  if (fs.statSync(targetPath).isDirectory()) {
+    return fs.readdirSync(targetPath)
+      .filter((f) => f.endsWith('.spirit.md'))
+      .sort()
+      .map((f) => path.join(targetPath, f));
+  }
+  return targetPath.endsWith('.spirit.md') ? [targetPath] : [];
 }
 
 function validatePath(targetPath) {
-  const results = [];
-  const files = [];
-
-  const expanded = [];
-  if (targetPath.includes('*')) {
-    const dir = path.dirname(targetPath) || '.';
-    const pattern = path.basename(targetPath).replace(/\*/g, '');
-    const entries = fs.readdirSync(dir);
-    for (const entry of entries) {
-      if (pattern ? entry.includes(pattern.replace('.spirit.md', '')) : true) {
-        expanded.push(path.join(dir, entry));
-      }
+  const files = collectFiles(targetPath);
+  if (files.length === 0) throw new Error(`No .spirit.md files found at ${targetPath}`);
+  return files.map((file) => {
+    let content = null;
+    try {
+      content = fs.readFileSync(file, 'utf8');
+    } catch {
+      content = null;
     }
-  } else {
-    expanded.push(targetPath);
-  }
-
-  for (const p of expanded) {
-    if (fs.statSync(p).isDirectory()) {
-      const entries = fs.readdirSync(p);
-      for (const entry of entries) {
-        if (entry.endsWith('.spirit.md')) {
-          files.push(path.join(p, entry));
-        }
-      }
-      files.sort();
-    } else if (p.endsWith('.spirit.md')) {
-      files.push(p);
-    }
-  }
-
-  if (files.length === 0) {
-    console.error(`Error: no .spirit.md files found at ${targetPath}`);
-    process.exit(1);
-  }
-
-  for (const file of files) {
-    const content = readFile(file);
-    const result = validateSpirit(content, file);
-    results.push(result);
-  }
-
-  return results;
+    return validateSpirit(content, file);
+  });
 }
 
-function printResults(results) {
-  let hasErrors = false;
-  let v2Count = 0;
-  let v01Count = 0;
-
-  for (const result of results) {
-    if (result.format === 'v2') v2Count++;
-    else v01Count++;
-
-    if (result.errors.length === 0 && result.warnings.length === 0) {
-      console.log(`✓ ${result.file} [${result.format}]`);
+// Prints results and returns true when there are no errors.
+function printResults(results, log = console.log) {
+  let ok = true;
+  let v2 = 0;
+  let v01 = 0;
+  for (const r of results) {
+    if (r.format === 'v2') v2++;
+    else if (r.format === 'v0.1') v01++;
+    const notes = [...r.warnings, ...r.security];
+    if (r.errors.length === 0 && notes.length === 0) {
+      log(`✓ ${r.file} [${r.format}]`);
       continue;
     }
-
-    if (result.errors.length > 0) {
-      hasErrors = true;
-      console.log(`✗ ${result.file} [${result.format}]`);
-      for (const err of result.errors) {
-        console.log(`  error: ${err}`);
-      }
+    if (r.errors.length > 0) {
+      ok = false;
+      log(`✗ ${r.file} [${r.format}]`);
+      for (const e of r.errors) log(`  error: ${e}`);
+    } else {
+      log(`! ${r.file} [${r.format}]`);
     }
-
-    if (result.warnings.length > 0) {
-      console.log(`! ${result.file} [${result.format}]`);
-      for (const warn of result.warnings) {
-        console.log(`  warning: ${warn}`);
-      }
-    }
+    for (const w of notes) log(`  warning: ${w}`);
   }
-
-  console.log(`\nFormat: ${v2Count} v2.0, ${v01Count} v0.1`);
-
-  if (hasErrors) {
-    console.log('\nValidation failed.');
-    process.exit(1);
-  } else {
-    console.log('\nValidation passed.');
-  }
+  log(`\nFormat: ${v2} v2.0, ${v01} v0.1`);
+  log(ok ? '\nValidation passed.' : '\nValidation failed.');
+  return ok;
 }
 
-const target = process.argv[2] || path.join(__dirname, '..', 'spirits');
-const results = validatePath(target);
-printResults(results);
+module.exports = { validateSpirit, validatePath, collectFiles, printResults, checkObfuscation, checkSecurity, validateSemver };
+
+if (require.main === module) {
+  const target = process.argv[2] || path.join(__dirname, '..', 'spirits');
+  try {
+    process.exitCode = printResults(validatePath(target)) ? 0 : 1;
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exitCode = 1;
+  }
+}

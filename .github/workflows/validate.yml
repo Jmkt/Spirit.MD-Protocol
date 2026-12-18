@@ -5,22 +5,32 @@ on:
     paths:
       - 'spirits/**/*.spirit.md'
       - 'SCHEMA.md'
-      - 'src/validate.js'
+      - 'src/**'
+      - 'bin/**'
+      - 'tests/**'
       - 'package.json'
+      - 'package-lock.json'
   pull_request:
     paths:
       - 'spirits/**/*.spirit.md'
       - 'SCHEMA.md'
-      - 'src/validate.js'
+      - 'src/**'
+      - 'bin/**'
+      - 'tests/**'
       - 'package.json'
+      - 'package-lock.json'
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['18', '22']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-      - run: npm install
+          node-version: ${{ matrix.node }}
+      - run: npm ci
       - run: npm test
